@@ -1,0 +1,218 @@
+from datetime import datetime, timezone
+import json
+import sqlite3
+import subprocess
+import sys
+
+from qq_wechat_reader import (AttachmentResolver, MessageStore, ReaderService,
+                              UnifiedArchiveRuntime, WeChatNativeAttachmentProvider,
+                              WeChatReader)
+from qq_wechat_reader.adapters import QQReader, WeChatArchiveReader, WeChatSourceConfig
+
+
+def make_qq(tmp_path):
+    root = tmp_path / "qq"
+    root.mkdir()
+    with sqlite3.connect(root / "group_info.db") as db:
+        db.execute('CREATE TABLE group_list ("60001" INTEGER,"60007" TEXT,"60040" BLOB)')
+        db.execute('INSERT INTO group_list VALUES (100,?,?)', ("QQ synthetic", b""))
+    with sqlite3.connect(root / "nt_msg.db") as db:
+        db.execute('CREATE TABLE group_msg_table ("40001" INTEGER,"40020" TEXT,"40021" TEXT,"40027" INTEGER,"40050" INTEGER,"40800" BLOB)')
+        db.execute('INSERT INTO group_msg_table VALUES (?,?,?,?,?,?)', (9001, "12345", "100", 12345, 1790000000, b""))
+    with sqlite3.connect(root / "group_msg_fts.db") as db:
+        db.execute('''CREATE TABLE group_msg_fts (
+            "41700" INTEGER PRIMARY KEY,"40001" INTEGER,"40050" INTEGER,"40020" TEXT,
+            "40021" TEXT,"40027" INTEGER,"41701" TEXT,"41702" TEXT,"41703" TEXT,"41704" TEXT)''')
+        db.execute('INSERT INTO group_msg_fts VALUES (?,?,?,?,?,?,?,?,?,?)',
+                   (1, 9001, 1790000000, "12345", "100", 100, "hello", "", "2", "0"))
+    return root
+
+
+def make_wechat(tmp_path):
+    path = tmp_path / "wechat.sqlite"
+    with sqlite3.connect(path) as db:
+        db.execute('CREATE TABLE binding(id INTEGER PRIMARY KEY,sha256 TEXT)')
+        db.execute('INSERT INTO binding VALUES(1,?)', ('b' * 64,))
+        db.execute('''CREATE TABLE archive_messages(platform TEXT,group_id TEXT,shard TEXT,local_id INTEGER,
+            server_id TEXT,sender_id TEXT,create_time INTEGER,sort_seq INTEGER,message_type TEXT,content TEXT,raw_json TEXT,collected_at TEXT)''')
+        db.execute('INSERT INTO archive_messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                   ('wechat','wx@chatroom','a.db',7,'server-7','wx-member',1790000000,1,'text','微信消息',json.dumps({'rawlocal_type':1}),'now'))
+        db.execute('CREATE TABLE archive_sender_names(group_id TEXT,sender_id TEXT,display_name TEXT)')
+        db.execute('INSERT INTO archive_sender_names VALUES(?,?,?)',('wx@chatroom','wx-member','微信备注'))
+    return path
+
+
+def test_qq_reader_is_standalone_and_preserves_group_and_sender(tmp_path):
+    reader = QQReader(make_qq(tmp_path), 2942194160)
+    groups = reader.discover_groups()
+    assert groups[0].group_id == '100' and groups[0].name == 'QQ synthetic'
+    rows = list(reader.read_messages('100', datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2027, 1, 1, tzinfo=timezone.utc)))
+    assert len(rows) == 1
+    assert rows[0].platform == 'qq'
+    assert rows[0].sender.qq_number == 12345
+    assert rows[0].sender.sender_id == '12345'
+    assert rows[0].group_name == 'QQ synthetic'
+
+
+def test_wechat_reader_keeps_platform_scoped_identity_and_names(tmp_path):
+    source = WeChatSourceConfig('wechat:test', 'wx-account', 'internal-1', 'wx@chatroom', '微信 synthetic', make_wechat(tmp_path))
+    reader = WeChatArchiveReader(source)
+    rows = list(reader.read_messages('internal-1', datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2027, 1, 1, tzinfo=timezone.utc)))
+    assert len(rows) == 1
+    assert rows[0].platform == 'wechat'
+    assert rows[0].sender.sender_id == 'wx-member'
+    assert rows[0].sender.display_name == '微信备注'
+    assert rows[0].sender.qq_number is None
+    assert rows[0].raw['wechat']['group_id'] == 'wx@chatroom'
+
+
+def test_service_store_syncs_idempotently_and_keeps_cursor(tmp_path):
+    source = WeChatSourceConfig('wechat:test', 'wx-account', 'internal-1', 'wx@chatroom', '微信 synthetic', make_wechat(tmp_path))
+    store = MessageStore(tmp_path / 'reader.sqlite')
+    service = ReaderService([WeChatArchiveReader(source)], store)
+    try:
+        result = service.sync('wechat:test', 'internal-1', window_days=365, now=datetime(2027, 1, 1, tzinfo=timezone.utc))
+        assert result['inserted'] == 1 and result['skipped'] == 0
+        second = service.sync('wechat:test', 'internal-1', window_days=365, now=datetime(2027, 1, 1, tzinfo=timezone.utc))
+        assert second['inserted'] == 0 and second['skipped'] == 1
+        assert store.connection.execute('SELECT COUNT(*) FROM reader_messages').fetchone()[0] == 1
+        assert store.cursor('wechat:test', 'internal-1')[0] is not None
+        assert store.connection.execute("SELECT COUNT(*) FROM reader_sync_runs WHERE status='success'").fetchone()[0] == 2
+    finally:
+        store.close()
+
+
+def test_package_import_does_not_load_qq_digest():
+    result = subprocess.run(
+        [sys.executable, '-c',
+         'import sys, qq_wechat_reader; assert not any(name == "qq_digest" or name.startswith("qq_digest.") for name in sys.modules)'],
+        check=False, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_cli_read_outputs_each_message_as_jsonl(tmp_path):
+    archive = make_wechat(tmp_path)
+    config = tmp_path / "reader.json"
+    config.write_text(json.dumps({
+        "sources": [{
+            "kind": "wechat", "source_id": "wechat:test", "account_id": "wx-account",
+            "group_id": "internal-1", "native_group_id": "wx@chatroom",
+            "group_name": "微信 synthetic", "archive_path": str(archive),
+        }],
+    }), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "qq_wechat_reader.cli", "--config", str(config), "read",
+         "--source-id", "wechat:test", "--group-id", "internal-1",
+         "--start", "2026-01-01T00:00:00Z", "--end", "2027-01-01T00:00:00Z"],
+        check=False, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    rows = [json.loads(line) for line in result.stdout.splitlines()]
+    assert len(rows) == 1
+    assert rows[0]["message_id"].startswith("wx-")
+    assert rows[0]["raw"]["wechat"]["server_id"] == "server-7"
+    assert rows[0]["sender"]["display_name"] == "微信备注"
+
+
+def test_wechat_image_keeps_metadata_without_loading_bytes(tmp_path):
+    path = tmp_path / "wechat-media.sqlite"
+    content = '''wx-member:<msg><img md5="0123456789abcdef0123456789abcdef"
+        length="1234" cdnthumbwidth="640" cdnthumbheight="480" /></msg>'''
+    with sqlite3.connect(path) as db:
+        db.execute('CREATE TABLE binding(id INTEGER PRIMARY KEY,sha256 TEXT)')
+        db.execute('INSERT INTO binding VALUES(1,?)', ('b' * 64,))
+        db.execute('''CREATE TABLE archive_messages(platform TEXT,group_id TEXT,shard TEXT,local_id INTEGER,
+            server_id TEXT,sender_id TEXT,create_time INTEGER,sort_seq INTEGER,message_type TEXT,content TEXT,raw_json TEXT,collected_at TEXT)''')
+        db.execute('INSERT INTO archive_messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                   ('wechat','wx@chatroom','a.db',8,'server-8','wx-member',1790000000,1,'image',
+                    content,json.dumps({'rawlocal_type':3}),'now'))
+    source = WeChatSourceConfig('wechat:test', 'wx-account', 'internal-1', 'wx@chatroom', '微信 synthetic', path)
+    rows = list(WeChatArchiveReader(source).read_messages(
+        'internal-1', datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2027, 1, 1, tzinfo=timezone.utc)))
+    assert len(rows) == 1
+    assert rows[0].attachments[0]['kind'] == 'image'
+    assert rows[0].attachments[0]['md5'] == '0123456789abcdef0123456789abcdef'
+    assert rows[0].attachments[0]['availability'] == 'remote_only'
+    assert rows[0].attachments[0]['path'] == ''
+
+
+def test_attachment_resolver_materializes_only_when_requested(tmp_path):
+    source = tmp_path / 'source.png'
+    source.write_bytes(b'local image bytes')
+    cache = tmp_path / 'cache'
+    resolver = AttachmentResolver(cache_dir=cache, allowed_roots=[tmp_path])
+    reference = {'kind': 'image', 'name': 'picture.png', 'path': str(source),
+                 'md5': __import__('hashlib').md5(source.read_bytes()).hexdigest()}
+    inspected = resolver.inspect(reference)
+    assert inspected.status == 'available'
+    assert not cache.exists()
+    materialized = resolver.materialize(reference)
+    assert materialized.read_bytes() == b'local image bytes'
+    assert resolver.materialize(reference) == materialized
+
+
+def test_wechat_reader_unifies_archive_and_lazy_attachment_entrypoint(tmp_path):
+    archive = make_wechat(tmp_path)
+    source = WeChatSourceConfig('wechat:test', 'wx-account', 'internal-1', 'wx@chatroom', '微信 synthetic', archive)
+    reader = WeChatReader(source, AttachmentResolver(cache_dir=tmp_path / 'cache'))
+    rows = list(reader.read_messages(
+        'internal-1', datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2027, 1, 1, tzinfo=timezone.utc)))
+    assert reader.health().state == 'ok'
+    assert len(rows) == 1
+    assert reader.attachment_status(rows[0]) == []
+
+
+def test_native_attachment_provider_loads_file_only_on_request(tmp_path):
+    account = tmp_path / "wechat-account"
+    file_dir = account / "msg" / "file" / "2026-12"
+    file_dir.mkdir(parents=True)
+    (file_dir / "notes.txt").write_bytes(b"wechat file")
+    provider = WeChatNativeAttachmentProvider(account, tmp_path / "cache")
+    reference = {"kind": "file", "name": "notes.txt", "size": 11,
+                 "md5": __import__('hashlib').md5(b"wechat file").hexdigest()}
+    assert provider.inspect(reference).status == "available"
+    assert not (tmp_path / "cache").exists()
+    assert provider.materialize(reference).read_bytes() == b"wechat file"
+
+
+def test_native_attachment_provider_decrypts_wechat_v2_dat(tmp_path):
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    import hashlib
+    account = tmp_path / "wechat-account"
+    chat_hash = hashlib.md5("wx@chatroom".encode()).hexdigest()
+    image_dir = account / "msg" / "attach" / chat_hash / "2026-12" / "Img"
+    image_dir.mkdir(parents=True)
+    plain = b"\xff\xd8\xffsynthetic-image\xff\xd9"
+    key = b"0123456789abcdef"
+    aes_size = len(plain)
+    pad = 16 - aes_size % 16
+    encrypted = Cipher(algorithms.AES(key), modes.ECB()).encryptor().update(plain + bytes([pad]) * pad)
+    xor_tail = bytes(value ^ 0x5A for value in b"tail")
+    dat = b"\x07\x08\x56\x32\x08\x07" + aes_size.to_bytes(4, "little") + len(xor_tail).to_bytes(4, "little") + b"\x00" + encrypted + xor_tail
+    md5 = hashlib.md5(plain).hexdigest()
+    (image_dir / f"{md5}.dat").write_bytes(dat)
+    provider = WeChatNativeAttachmentProvider(account, tmp_path / "cache",
+                                               group_ids=["wx@chatroom"], image_key=key, xor_key=0x5A)
+    reference = {"kind": "image", "name": "图片", "md5": md5,
+                 "chat_id": "wx@chatroom", "remote_available": True}
+    assert provider.inspect(reference).status == "available"
+    output = provider.materialize(reference)
+    assert output.read_bytes() == plain
+    assert output.suffix == ".jpg"
+
+
+def test_unified_runtime_collects_and_runs_reader_in_one_process(tmp_path):
+    source = WeChatSourceConfig('wechat:test', 'wx-account', 'internal-1', 'wx@chatroom',
+                                '微信 synthetic', make_wechat(tmp_path))
+    store = MessageStore(tmp_path / 'runtime.sqlite')
+    service = ReaderService([WeChatArchiveReader(source)], store)
+    runtime = UnifiedArchiveRuntime(service, interval_seconds=1, window_days=365)
+    try:
+        first = runtime.collect_once(now=datetime(2027, 1, 1, tzinfo=timezone.utc))
+        assert first[0]['inserted'] == 1
+        assert runtime.run(max_cycles=1) == 1
+        assert store.connection.execute('SELECT COUNT(*) FROM reader_messages').fetchone()[0] == 1
+    finally:
+        store.close()
+
