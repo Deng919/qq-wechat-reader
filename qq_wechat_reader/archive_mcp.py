@@ -32,6 +32,7 @@ Identifier = Annotated[str, Field(min_length=1, max_length=512)]
 STAMP = "julianday(timestamp)"
 SHARE_KINDS = ("file", "image", "link", "forward")
 PLAN_NAME = "QQWeChatReader-ArchiveImport"
+QQ_PLAN = "QQWeChatReader-QQUpstream"
 WECHAT_PLAN = "QQDigest-WeChatArchive"
 
 
@@ -270,8 +271,10 @@ def start_plan(settings):
 
 def start_upstream(settings, platform):
     if platform == "qq":
-        return {"status": "not_configured", "platform": platform,
-                "message": "QQ 新消息采集端尚未接入。已可读的 QQ 数据可通过归档导入处理。"}
+        has_qq = any(item.get("kind") == "qq" for item in settings.get("sources", []))
+        if (sys.platform != "win32" or settings.get("qq_windows_task") != QQ_PLAN or not has_qq):
+            return {"status": "not_configured", "platform": platform, "message": "QQ 上游计划尚未登记"}
+        return {"platform": platform, **_start_windows_task(QQ_PLAN, "run_qq_upstream_task.py")}
     if (sys.platform != "win32" or settings.get("wechat_windows_task") != WECHAT_PLAN
             or not any(item.get("kind") == "wechat" for item in settings.get("sources", []))):
         return {"status": "not_configured", "platform": platform, "message": "微信上游计划尚未登记"}

@@ -98,7 +98,7 @@ def test_each_start_targets_its_own_windows_task(tmp_path, monkeypatch):
     fake = type("Platform", (), {"platform": "win32"})
     monkeypatch.setattr(archive_mcp, "sys", fake)
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0, raising=False)
-    states = iter(["Ready", "Running", "Ready", "UnexpectedAction"])
+    states = iter(["Ready", "Running", "Ready", "UnexpectedAction", "Ready", "Running"])
 
     def run(args, **kwargs):
         if args[0] == "powershell.exe":
@@ -124,7 +124,13 @@ def test_each_start_targets_its_own_windows_task(tmp_path, monkeypatch):
     assert start_upstream(config, "wechat")["status"] == "requested"
     assert start_plan(config)["status"] == "unavailable"
     assert start_plan({"windows_task": "QQDigest-WeChatArchive"})["status"] == "not_configured"
+    config["qq_windows_task"] = "QQWeChatReader-QQUpstream"
+    config["sources"].append({"kind": "qq"})
+    assert start_upstream(config, "qq")["status"] == "requested"
+    assert start_upstream(config, "qq")["status"] == "already_running"
+    assert start_upstream({**config, "sources": [{"kind": "wechat"}]}, "qq")["status"] == "not_configured"
     assert calls == [
         ["schtasks.exe", "/Run", "/TN", "QQWeChatReader-ArchiveImport"],
         ["schtasks.exe", "/Run", "/TN", "QQDigest-WeChatArchive"],
+        ["schtasks.exe", "/Run", "/TN", "QQWeChatReader-QQUpstream"],
     ]

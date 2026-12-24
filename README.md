@@ -48,7 +48,13 @@ qq-wechat-reader --config reader.json run --interval 600
 
 可选建名为 `QQWeChatReader-ArchiveImport` 的 Windows 当前用户计划，用 `pythonw.exe` 执行 `"启动脚本绝对路径/run_reader_archive_task.py" --config "绝对配置路径"`。登录后触发，启用失败重试，禁止多开。在配置加 `"windows_task": "QQWeChatReader-ArchiveImport"` 后，MCP 的 `start_archive_import()` 可以启动这个入库计划。
 
-MCP 的 `start_collection(platform="wechat")` 可以触发已有的微信上游计划。需要另行部署上游采集器及其 `QQDigest-WeChatArchive` 任务，并设置 `"wechat_windows_task": "QQDigest-WeChatArchive"`。本项目提供 QQ 可读来源的导入。QQ 上游启动当前返回未配置。上游状态与归档导入结果分别查看。
+MCP 的 `start_collection(platform="wechat")` 可以触发已有的微信上游计划。需要另行部署上游采集器及其 `QQDigest-WeChatArchive` 任务，并设置 `"wechat_windows_task": "QQDigest-WeChatArchive"`。上游状态与归档导入结果分别查看。
+
+### QQ 上游：刷新可读快照
+
+`QQReader` 只读解密后的 NTQQ 数据库。`run_qq_upstream_task.py --config reader.json` 可独立运行 QQ 上游：复用已安装的 `qq_digest.refresh.refresh_database`，从运行中的 QQ 进程提取密钥并刷新每个 QQ 来源的 `db_dir`。它不启动 QQ Digest 应用，也不写 QQ Digest 的归档；QQ 客户端需要运行并已登录对应账号。配置项 `qq_upstream_interval_seconds`（默认 120）控制刷新间隔，心跳与结果写在库旁的 `qq-upstream-status.json`。
+
+可选建名为 `QQWeChatReader-QQUpstream` 的 Windows 当前用户计划，用 `pythonw.exe -I -B -X utf8` 执行 `"启动脚本绝对路径/run_qq_upstream_task.py" --config "绝对配置路径"`。登录后触发，启用失败重试，禁止多开。配置加 `"qq_windows_task": "QQWeChatReader-QQUpstream"` 后，MCP 的 `start_collection(platform="qq")` 可以检查并启动这个上游计划。上游刷新快照，`QQWeChatReader-ArchiveImport` 再把它导入 `reader.sqlite`。
 
 ## 嵌入和测试
 
@@ -56,5 +62,5 @@ MCP 的 `start_collection(platform="wechat")` 可以触发已有的微信上游�
 
 ```powershell
 python -m pip install ".[test]"
-python -m pytest tests/test_qq_wechat_reader.py
+python -m pytest tests/test_qq_wechat_reader.py tests/test_qq_upstream.py tests/test_reader_archive_mcp.py
 ```
