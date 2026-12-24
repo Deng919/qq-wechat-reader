@@ -54,6 +54,8 @@ MCP 的 `start_collection(platform="wechat")` 可以触发已有的微信上游�
 
 `QQReader` 只读解密后的 NTQQ 数据库。`run_qq_upstream_task.py --config reader.json` 可独立运行 QQ 上游：复用已安装的 `qq_digest.refresh.refresh_database`，从运行中的 QQ 进程提取密钥并刷新每个 QQ 来源的 `db_dir`。它不启动 QQ Digest 应用，也不写 QQ Digest 的归档；QQ 客户端需要运行并已登录对应账号。配置项 `qq_upstream_interval_seconds`（默认 120）控制刷新间隔，心跳与结果写在库旁的 `qq-upstream-status.json`。
 
+NTQQ 的数据库带 1024 字节私有头，超过 1 GiB 时标准 SQLite 会把 NTQQ 的保留页 262144 误判为 262145（quick_check 报 malformed）。上游在刷新期间通过 `ntqq_sqlite.py` 临时设置 `SQLITE_TESTCTRL_PENDING_BYTE = 0x40000000 - 1024`，不修改数据库内容。
+
 可选建名为 `QQWeChatReader-QQUpstream` 的 Windows 当前用户计划，用 `pythonw.exe -I -B -X utf8` 执行 `"启动脚本绝对路径/run_qq_upstream_task.py" --config "绝对配置路径"`。登录后触发，启用失败重试，禁止多开。配置加 `"qq_windows_task": "QQWeChatReader-QQUpstream"` 后，MCP 的 `start_collection(platform="qq")` 可以检查并启动这个上游计划。上游刷新快照，`QQWeChatReader-ArchiveImport` 再把它导入 `reader.sqlite`。
 
 ## 嵌入和测试

@@ -14,6 +14,7 @@ import threading
 import time
 from typing import Any
 
+from .ntqq_sqlite import ntqq_pending_byte
 from .pipeline_lock import pipeline_lock
 
 
@@ -30,10 +31,11 @@ def status_path(settings: dict) -> Path:
 def _refresh_source(source: dict, snapshot_root: Path, cache_owner: Path):
     from qq_digest.refresh import refresh_database
 
-    return refresh_database(
-        qq_number=source["account_id"], output_dir=source["db_dir"],
-        snapshot_root=snapshot_root, cache_owner=cache_owner,
-    )
+    with ntqq_pending_byte():
+        return refresh_database(
+            qq_number=source["account_id"], output_dir=source["db_dir"],
+            snapshot_root=snapshot_root, cache_owner=cache_owner,
+        )
 
 
 def _summary(source: dict, result: Any) -> dict:
