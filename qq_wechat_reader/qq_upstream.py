@@ -14,6 +14,8 @@ import threading
 import time
 from typing import Any
 
+from .pipeline_lock import pipeline_lock
+
 
 def qq_sources(settings: dict) -> list[dict]:
     return [item for item in settings.get("sources", []) if item.get("kind") == "qq"]
@@ -90,12 +92,13 @@ def run_qq_upstream(settings: dict, *, once: bool = False,
         cycle_started = time.monotonic()
         started = datetime.now(timezone.utc)
         summaries = []
-        for source in sources:
-            try:
-                result = _refresh_source(source, snapshot_root, data_dir)
-                summaries.append(_summary(source, result))
-            except Exception as exc:  # isolate one source/cycle from the others
-                summaries.append(_failed_summary(source, exc))
+        with pipeline_lock(settings):
+            for source in sources:
+                try:
+                    result = _refresh_source(source, snapshot_root, data_dir)
+                    summaries.append(_summary(source, result))
+                except Exception as exc:  # isolate one source/cycle from the others
+                    summaries.append(_failed_summary(source, exc))
         ok = all(item["success"] for item in summaries)
         now = datetime.now(timezone.utc)
         if ok:

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
+import time
 
 
 def main():
@@ -18,6 +19,7 @@ def main():
         root = root.parent
     sys.path.insert(0, str(root))
     from qq_wechat_reader.cli import load_settings, open_service
+    from qq_wechat_reader.pipeline_lock import pipeline_lock
     from qq_wechat_reader.runtime import UnifiedArchiveRuntime
 
     settings = load_settings(args.config)
@@ -36,7 +38,13 @@ def main():
     with open_service(settings) as service:
         runtime = UnifiedArchiveRuntime(service, interval_seconds=settings.get("interval_seconds", 600),
                                         window_days=settings.get("window_days", 30))
-        runtime.run(max_cycles=1 if args.once else None, on_cycle=record)
+        while True:
+            with pipeline_lock(settings):
+                result = runtime.collect_once()
+            record(result)
+            if args.once:
+                break
+            time.sleep(runtime.interval_seconds)
 
 
 if __name__ == "__main__":

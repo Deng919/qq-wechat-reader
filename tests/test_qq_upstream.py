@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 from types import SimpleNamespace
 
 from qq_wechat_reader import qq_upstream as upstream
@@ -53,3 +55,22 @@ def test_no_qq_source_is_rejected(tmp_path):
         assert "QQ" in str(exc)
     else:
         raise AssertionError("expected ValueError")
+
+
+def test_pipeline_lock_serializes_holders(tmp_path):
+    from qq_wechat_reader.pipeline_lock import pipeline_lock
+
+    settings = {"store_path": str(tmp_path / "reader.sqlite")}
+    seen = []
+
+    def second():
+        with pipeline_lock(settings):
+            seen.append("acquired")
+
+    with pipeline_lock(settings):
+        thread = threading.Thread(target=second)
+        thread.start()
+        time.sleep(0.3)
+        assert not seen
+    thread.join(5)
+    assert seen == ["acquired"]
