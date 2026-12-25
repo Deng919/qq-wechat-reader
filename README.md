@@ -50,6 +50,8 @@ qq-wechat-reader --config reader.json run --interval 600
 
 MCP 的 `start_collection(platform="wechat")` 可以触发已有的微信上游计划。需要另行部署上游采集器及其 `QQDigest-WeChatArchive` 任务，并设置 `"wechat_windows_task": "QQDigest-WeChatArchive"`。上游状态与归档导入结果分别查看。
 
+用 MCP 的 `discover_source_groups` 按平台、群名或群号找群，再传入精确的 `source_id` 和 `group_id` 调用 `add_group`。QQ 群需要出现在可读群目录中，微信群需要有已经配置、绑定该群的归档来源。新增范围保存在 `store_path` 对应的库，运行中的定时导入下一轮生效。重复添加返回 `already_enabled`。
+
 ### QQ 上游：刷新可读快照
 
 `QQReader` 只读解密后的 NTQQ 数据库。`run_qq_upstream_task.py --config reader.json` 可独立运行 QQ 上游：复用已安装的 `qq_digest.refresh.refresh_database`，从运行中的 QQ 进程提取密钥并刷新每个 QQ 来源的 `db_dir`。它不启动 QQ Digest 应用，也不写 QQ Digest 的归档；QQ 客户端需要运行并已登录对应账号。配置项 `qq_upstream_interval_seconds`（默认 120）控制刷新间隔，心跳与结果写在库旁的 `qq-upstream-status.json`。

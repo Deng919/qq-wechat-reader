@@ -19,7 +19,7 @@ def pipeline_lock_path(settings: dict) -> Path:
 
 
 @contextmanager
-def pipeline_lock(settings: dict):
+def pipeline_lock(settings: dict, *, timeout: float | None = None):
     path = pipeline_lock_path(settings)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+b") as handle:
@@ -28,6 +28,7 @@ def pipeline_lock(settings: dict):
             handle.write(b"0")
             handle.flush()
         handle.seek(0)
+        deadline = time.monotonic() + timeout if timeout is not None else None
         while True:
             try:
                 if os.name == "nt":
@@ -38,6 +39,8 @@ def pipeline_lock(settings: dict):
                     fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except OSError:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError("采集来源正在刷新")
                 time.sleep(0.2)
         try:
             yield
