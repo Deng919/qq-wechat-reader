@@ -48,6 +48,8 @@ qq-wechat-reader --config reader.json run --interval 600
 
 可选建名为 `QQWeChatReader-ArchiveImport` 的 Windows 当前用户计划，用 `pythonw.exe` 执行 `"启动脚本绝对路径/run_reader_archive_task.py" --config "绝对配置路径"`。登录后触发，启用失败重试，禁止多开。脚本和 `qq-wechat-reader ... run` 共用 `qq_wechat_reader.worker`，会统一处理同步锁、周期和 `collection-status.json`。在配置加 `"windows_task": "QQWeChatReader-ArchiveImport"` 后，MCP 的 `start_archive_import()` 可以启动这个入库计划。
 
+如果某个已配置 QQ 群不再出现在当前可读群目录，状态文件会把它列在 `failed_groups` 中，并保留群号、已知群名和 `group_not_in_catalog` 故障码。系统保留历史归档，不会自动删除配置，确认群已不存在后再手动移除。
+
 MCP 的 `start_collection(platform="wechat")` 可以触发已有的微信上游计划。需要另行部署上游采集器及其 `QQDigest-WeChatArchive` 任务，并设置 `"wechat_windows_task": "QQDigest-WeChatArchive"`。上游状态与归档导入结果分别查看。
 
 用 MCP 的 `discover_source_groups` 按平台、群名或群号找群，再传入精确的 `source_id` 和 `group_id` 调用 `add_group`。QQ 群需要出现在可读群目录中，微信群需要有已经配置、绑定该群的归档来源。新增范围保存在 `store_path` 对应的库，运行中的定时导入下一轮生效。重复添加返回 `already_enabled`。
